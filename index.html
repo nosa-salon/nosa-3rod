@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>عروض صالون نوسا</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>نوسا</h1>
+  <p class="sub">عروض الصالون والمنتجات</p>
+  <div class="row" id="branches"></div>
+  <div class="tabs" role="tablist">
+    <button class="tab" id="t-offer" role="tab" aria-selected="true">عروض الصالون</button>
+    <button class="tab" id="t-product" role="tab" aria-selected="false">المنتجات</button>
+  </div>
+  <div id="list"><div class="empty">جاري التحميل...</div></div>
+  <p class="note">الأسعار والعروض قابلة للتغيير. اسألنا في الفرع للتأكد من العرض الساري.</p>
+</main>
+<script type="module">
+import { db } from "./firebase-config.js";
+import { collection, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+let branches = [], items = [], bid = null, tab = "offer";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = n => Number(n).toLocaleString("ar-EG");
+
+onSnapshot(collection(db, "branches"), s => {
+  branches = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
+  if (!branches.find(b => b.id === bid)) bid = branches[0]?.id ?? null;
+  render();
+});
+onSnapshot(collection(db, "items"), s => {
+  items = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(i => i.active !== false)
+    .sort((a,b) => (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0));
+  render();
+});
+
+function card(it) {
+  const off = it.oldPrice > it.price ? Math.round((1 - it.price / it.oldPrice) * 100) : 0;
+  return `<article class="card">
+    ${it.image ? `<img src="${it.image}" alt="${esc(it.name)}" loading="lazy">` : ""}
+    <div class="body">
+      <h3 class="name">${esc(it.name)}</h3>
+      ${it.desc ? `<p class="desc">${esc(it.desc)}</p>` : ""}
+      <div class="prices">
+        <span class="new">${fmt(it.price)} جنيه</span>
+        ${it.oldPrice ? `<span class="old">${fmt(it.oldPrice)}</span>` : ""}
+        ${off ? `<span class="off">خصم ${fmt(off)}٪</span>` : ""}
+      </div>
+      ${it.until ? `<div class="until">${esc(it.until)}</div>` : ""}
+      ${it.type === "product" && it.usage ? `<details><summary>طريقة الاستخدام</summary><p>${esc(it.usage)}</p></details>` : ""}
+    </div></article>`;
+}
+
+function render() {
+  $("branches").innerHTML = branches.map(b =>
+    `<button class="pill" data-id="${b.id}" aria-pressed="${b.id === bid}">${esc(b.name)}</button>`).join("");
+  document.querySelectorAll(".pill").forEach(p => p.onclick = () => { bid = p.dataset.id; render(); });
+  const list = items.filter(i => i.branch === bid && i.type === tab);
+  $("list").innerHTML = list.length ? list.map(card).join("")
+    : `<div class="empty">مفيش ${tab === "offer" ? "عروض" : "منتجات"} حاليا في هذا الفرع.</div>`;
+  $("t-offer").setAttribute("aria-selected", tab === "offer");
+  $("t-product").setAttribute("aria-selected", tab === "product");
+}
+$("t-offer").onclick = () => { tab = "offer"; render(); };
+$("t-product").onclick = () => { tab = "product"; render(); };
+</script>
+</body>
+</html>

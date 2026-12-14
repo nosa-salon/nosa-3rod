@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>لوحة تحكم نوسا</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>لوحة التحكم</h1>
+
+  <section id="login">
+    <label>الإيميل</label><input id="em" type="email" autocomplete="username">
+    <label>الباسورد</label><input id="pw" type="password" autocomplete="current-password">
+    <div class="msg" id="lmsg"></div>
+    <button class="btn" id="go">دخول</button>
+  </section>
+
+  <section id="panel" hidden>
+    <div class="acts"><button class="btn alt" id="out">خروج</button><a class="btn alt" href="index.html" style="text-decoration:none">شوف صفحة العملاء</a></div>
+
+    <label>الفرع</label>
+    <select id="bsel"></select>
+    <div class="acts">
+      <input id="bnew" placeholder="اسم فرع جديد" style="flex:1">
+      <button class="btn" id="badd">إضافة فرع</button>
+      <button class="btn del" id="bdel">حذف الفرع</button>
+    </div>
+
+    <h2 id="ftitle">إضافة جديد</h2>
+    <div class="two">
+      <div><label>النوع</label><select id="type"><option value="offer">عرض صالون</option><option value="product">منتج</option></select></div>
+      <div><label>الاسم</label><input id="name"></div>
+    </div>
+    <label>وصف قصير</label><input id="desc">
+    <div class="two">
+      <div><label>السعر قبل العرض</label><input id="old" type="number" inputmode="decimal"></div>
+      <div><label>سعر العرض</label><input id="price" type="number" inputmode="decimal"></div>
+    </div>
+    <label>مدة العرض (اختياري)</label><input id="until" placeholder="مثال: ساري حتى نهاية الشهر">
+    <div id="usewrap"><label>طريقة الاستخدام (للمنتجات)</label><textarea id="usage"></textarea></div>
+    <label>صورة (اختياري)</label><input id="img" type="file" accept="image/*">
+    <label style="display:flex;gap:8px;align-items:center"><input id="rmimg" type="checkbox" style="width:auto"> احذف الصورة الحالية</label>
+    <div class="msg" id="msg"></div>
+    <div class="acts"><button class="btn" id="save">حفظ</button><button class="btn alt" id="clear">مسح الخانات</button></div>
+
+    <h2>الموجود في الفرع</h2>
+    <div id="items"></div>
+  </section>
+</main>
+<script type="module">
+import { auth, db } from "./firebase-config.js";
+import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, where, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let branches = [], items = [], editing = null, unsubItems = null, unsubBranches = null;
+
+$("go").onclick = async () => {
+  $("lmsg").textContent = "";
+  try { await signInWithEmailAndPassword(auth, $("em").value.trim(), $("pw").value); }
+  catch { $("lmsg").textContent = "الإيميل أو الباسورد غلط."; }
+};
+$("out").onclick = () => signOut(auth);
+
+onAuthStateChanged(auth, user => {
+  $("login").hidden = !!user; $("panel").hidden = !user;
+  unsubBranches?.(); unsubItems?.();
+  if (!user) return;
+  unsubBranches = onSnapshot(collection(db, "branches"), s => {
+    branches = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
+    const cur = $("bsel").value;
+    $("bsel").innerHTML = branches.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join("");
+    if (branches.find(b => b.id === cur)) $("bsel").value = cur;
+    watchItems();
+  });
+});
+
+function watchItems() {
+  unsubItems?.();
+  const b = $("bsel").value; if (!b) { items = []; renderItems(); return; }
+  unsubItems = onSnapshot(query(collection(db, "items"), where("branch", "==", b)), s => {
+    items = s.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a,b) => (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0));
+    renderItems();
+  });
+}
+$("bsel").onchange = () => { clearForm(); watchItems(); };
+
+$("badd").onclick = async () => {
+  const name = $("bnew").value.trim(); if (!name) return;
+  await addDoc(collection(db, "branches"), { name, order: branches.length });
+  $("bnew").value = "";
+};
+$("bdel").onclick = async () => {
+  const b = $("bsel").value; if (!b) return;
+  if (!confirm("حذف الفرع هيحذف كل عروضه ومنتجاته. متأكد؟")) return;
+  const s = await getDocs(query(collection(db, "items"), where("branch", "==", b)));
+  await Promise.all(s.docs.map(d => deleteDoc(d.ref)));
+  await deleteDoc(doc(db, "branches", b));
+};
+
+const toggleUse = () => $("usewrap").hidden = $("type").value !== "product";
+$("type").onchange = toggleUse; toggleUse();
+
+function toDataUrl(file) {
+  return new Promise(res => {
+    const r = new FileReader();
+    r.onload = () => {
+      const im = new Image();
+      im.onload = () => {
+        const s = Math.min(1, 700 / Math.max(im.width, im.height)), c = document.createElement("canvas");
+        c.width = im.width * s; c.height = im.height * s;
+        c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+        res(c.toDataURL("image/jpeg", .72));
+      };
+      im.src = r.result;
+    };
+    r.readAsDataURL(file);
+  });
+}
+
+function clearForm() {
+  editing = null;
+  ["name","desc","old","price","until","usage"].forEach(i => $(i).value = "");
+  $("img").value = ""; $("rmimg").checked = false; $("msg").textContent = "";
+  $("ftitle").textContent = "إضافة جديد"; toggleUse();
+}
+$("clear").onclick = clearForm;
+
+$("save").onclick = async () => {
+  const branch = $("bsel").value, name = $("name").value.trim(), price = Number($("price").value);
+  if (!branch) { $("msg").textContent = "ضيف فرع الأول."; return; }
+  if (!name || !price) { $("msg").textContent = "اكتب الاسم وسعر العرض."; return; }
+  const prev = items.find(i => i.id === editing);
+  const data = {
+    branch, name, type: $("type").value, desc: $("desc").value.trim(),
+    oldPrice: Number($("old").value) || 0, price, until: $("until").value.trim(),
+    usage: $("type").value === "product" ? $("usage").value.trim() : "",
+    image: $("rmimg").checked ? "" : (prev?.image ?? "")
+  };
+  $("msg").textContent = "جاري الحفظ...";
+  try {
+    if ($("img").files[0]) data.image = await toDataUrl($("img").files[0]);
+    if (editing) await updateDoc(doc(db, "items", editing), data);
+    else await addDoc(collection(db, "items"), { ...data, active: true, createdAt: serverTimestamp() });
+    clearForm(); $("msg").textContent = "تم الحفظ ✓";
+  } catch (e) { $("msg").textContent = "حصلت مشكلة في الحفظ. تأكد إنك مسجل دخول."; }
+};
+
+function renderItems() {
+  $("items").innerHTML = items.length ? items.map(i => `
+    <div class="card ${i.active === false ? "hidden" : ""}"><div class="body">
+      <h3 class="name">${esc(i.name)} <small>(${i.type === "product" ? "منتج" : "عرض"})</small></h3>
+      <div class="desc">${esc(i.price)} جنيه ${i.active === false ? "· مخفي عن العملاء" : ""}</div>
+      <div class="acts">
+        <button class="btn alt" data-a="edit" data-id="${i.id}">تعديل</button>
+        <button class="btn alt" data-a="hide" data-id="${i.id}">${i.active === false ? "إظهار" : "إخفاء"}</button>
+        <button class="btn del" data-a="del" data-id="${i.id}">حذف</button>
+      </div></div></div>`).join("") : `<div class="empty">لسه مفيش حاجة في الفرع ده.</div>`;
+  document.querySelectorAll("#items button").forEach(b => b.onclick = async () => {
+    const it = items.find(x => x.id === b.dataset.id); if (!it) return;
+    if (b.dataset.a === "del") { if (confirm("حذف نهائي؟")) await deleteDoc(doc(db, "items", it.id)); }
+    else if (b.dataset.a === "hide") await updateDoc(doc(db, "items", it.id), { active: it.active === false });
+    else {
+      editing = it.id; $("type").value = it.type; $("name").value = it.name; $("desc").value = it.desc ?? "";
+      $("old").value = it.oldPrice || ""; $("price").value = it.price; $("until").value = it.until ?? "";
+      $("usage").value = it.usage ?? ""; $("img").value = ""; $("rmimg").checked = false;
+      $("ftitle").textContent = "تعديل: " + it.name; toggleUse(); scrollTo({ top: 0, behavior: "smooth" });
+    }
+  });
+}
+</script>
+</body>
+</html>
